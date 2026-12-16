@@ -168,10 +168,20 @@ var LINES=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
 var TEAM_COLORS=["#c2185b","#00897b"];
 var TEAM_NAMES=["A 隊","B 隊"];
 var BOT_NAMES=["疊疊貓","連線兔","方塊熊","箭頭狐"];
+var DIFFS=[{v:"easy",label:"簡單"},{v:"normal",label:"中等"},
+{v:"hard",label:"困難"},{v:"expert",label:"專家"}];
+var DIFF_LABEL={easy:"簡單",normal:"中等",hard:"困難",expert:"專家"};
+var DIFF_DESC={easy:"放牌多隨機，常常錯過連線與阻擋機會。",
+normal:"會找連線收集，也會留意對手的威脅。",
+hard:"積極找連線收疊，善用 XO 牌阻擋與箭頭牌滑動翻盤。",
+expert:"前瞻搜尋最佳放置、疊高與箭頭滑動，同時阻擋對手連線並最大化收疊。"};
+function validDiff(d){return DIFF_LABEL[d]?d:"normal";}
+function diffSegHTML(cur,fn){return segHTML(DIFFS.map(function(d){
+return{v:d.v,label:d.label};}),validDiff(cur),fn);}
 var AVATAR_COLORS=["#1565a8","#b3271e","#dd6f08","#1e7d46"];
 var C={screen:"home",view:null,isHost:false,solo:false,code:"",peer:null,conn:null,
 error:"",confirm:null,sel:null,busy:false,
-form:{name:"",joinCode:"",soloTotal:3,soloTeam:false}};
+form:{name:"",joinCode:"",soloTotal:3,soloTeam:false,soloDiff:"normal"}};
 var H=null;
 var conns={};
 function esc(s){return String(s==null?"":s).replace(/[&<>\"']/g,function(c){
@@ -270,6 +280,7 @@ return hand.some(function(t){
 return t==="A"?slideOptions(b).length>0:legalCells(b,t).length>0;});}
 /* ============ host: lobby ============ */
 function newHost(code,name,settings,solo){
+settings.diff=validDiff(settings.diff);
 H={code:code,solo:!!solo,settings:settings,phase:"lobby",game:null,countdown:null,
 cdTimer:null,botTimer:null,token:0,
 seats:[{uid:uid(),name:name,bot:false,host:true,connected:true,ready:false}]};
@@ -302,6 +313,7 @@ var s=H.settings;
 if(patch.total!=null)s.total=patch.total;
 if(patch.team!=null)s.team=!!patch.team;
 if(patch.bots!=null)s.bots=patch.bots;
+if(patch.diff!=null)s.diff=validDiff(patch.diff);
 if(s.team)s.total=4;
 s.total=Math.max(2,Math.min(4,s.total));
 if(s.total<humans().length)s.total=humans().length;
@@ -427,9 +439,7 @@ if(!completable)return;
 var potential=line.reduce(function(a,cell){return a+b[cell].length;},0)+1;
 out.push({line:li,sym:sym,third:third,potential:potential});});});
 return out;}
-function botChooseMove(seatIdx){
-var g=H.game,hand=g.hands[seatIdx],b=g.board;
-var beforeThreats=threats(b);
+function botMovesFor(b,hand){
 var moves=[],seenType={};
 hand.forEach(function(tile,handIdx){
 if(seenType[tile])return;seenType[tile]=1;
@@ -440,23 +450,101 @@ board:opt.board});});}
 else legalCells(b,tile).forEach(function(cell){
 var nb=cloneBoard(b);nb[cell].push(tile);
 moves.push({handIdx:handIdx,tile:tile,cell:cell,board:nb,height:b[cell].length});});});
-if(!moves.length)return{discard:0};
+return moves;}
+/* Best immediate collection achievable on a board with the given tile types.
+   Used by expert lookahead for the opponent's reply and its own follow-up. */
+function bestCollectOn(b,types){
+var best={gain:0,xo:0,board:b};
+types.forEach(function(tile){
+var boards=[];
+if(tile==="A")slideOptions(b).forEach(function(o){boards.push(o.board);});
+else legalCells(b,tile).forEach(function(cell){
+var nb=cloneBoard(b);nb[cell].push(tile);boards.push(nb);});
+boards.forEach(function(nb){
+var res=collectFrom(nb);
+var xo=res.tiles.filter(function(t){return t==="T";}).length;
+if(res.tiles.length>best.gain||(res.tiles.length===best.gain&&xo>best.xo))
+best={gain:res.tiles.length,xo:xo,board:res.board};});});
+return best;}
+/* Tile types the next player could still hold, from public information only:
+   full composition minus board, minus all collected piles, minus own hand. */
+function unseenTypes(seatIdx){
+var left={X:14,O:14,T:5,A:3},g=H.game;
+g.board.forEach(function(st){st.forEach(function(t){left[t]--;});});
+g.collected.forEach(function(list){list.forEach(function(t){left[t]--;});});
+g.hands[seatIdx].forEach(function(t){left[t]--;});
+return["X","O","T","A"].filter(function(t){return left[t]>0;});}
+function botDiscardIdx(seatIdx,diff){
+var hand=H.game.hands[seatIdx];
+if(diff==="easy")return Math.floor(Math.random()*hand.length);
+if(diff==="normal")return 0;
+/* hard/expert: shed a duplicated plain tile first, keep XO and arrow */
+var counts={};hand.forEach(function(t){counts[t]=(counts[t]||0)+1;});
+var order=hand.map(function(t,i){return i;}).sort(function(a,b2){
+var va=(counts[hand[a]]>1?0:2)+(hand[a]==="T"||hand[a]==="A"?3:0);
+var vb=(counts[hand[b2]]>1?0:2)+(hand[b2]==="T"||hand[b2]==="A"?3:0);
+return va-vb;});
+return order[0];}
+function botChooseMove(seatIdx){
+var g=H.game,hand=g.hands[seatIdx],b=g.board;
+var diff=validDiff(H.settings.diff);
+var beforeThreats=threats(b);
+var moves=botMovesFor(b,hand);
+if(!moves.length)return{discard:botDiscardIdx(seatIdx,diff)};
+if(diff==="easy"){
+/* mostly random placement: regularly walks past lines and blocks */
+if(Math.random()<0.75)
+return moves[Math.floor(Math.random()*moves.length)];
 moves.forEach(function(m){
 var res=collectFrom(m.board);
-var score=Math.random()*1.6;
-score+=res.tiles.length*14;
-score+=res.tiles.filter(function(t){return t==="T";}).length*2;
-var after=res.board;
-var afterThreats=threats(after);
-afterThreats.forEach(function(th){score-=2.5+th.potential*1.5;});
+m.score=Math.random()*22+res.tiles.length*2;});
+moves.sort(function(a,b2){return b2.score-a.score;});
+return moves[0];}
+var W={
+normal:{noise:1.6,collect:14,collectXO:2,threat:1.5,threatBase:2.5,
+block:1.6,blockBase:3,arrow:7,xoWaste:1.2,height:1.8,center:0.8,xoBlock:0},
+hard:{noise:0.4,collect:20,collectXO:3,threat:2.2,threatBase:4,
+block:2.2,blockBase:5,arrow:3,xoWaste:2.5,height:2.4,center:1.2,xoBlock:6},
+expert:{noise:0.15,collect:22,collectXO:3,threat:1.2,threatBase:2,
+block:2.4,blockBase:5,arrow:2,xoWaste:3,height:2.6,center:1.4,xoBlock:7}
+}[diff];
+moves.forEach(function(m){
+var res=collectFrom(m.board);
+m.gain=res.tiles.length;
+m.gainXO=res.tiles.filter(function(t){return t==="T";}).length;
+m.after=res.board;
+var score=Math.random()*W.noise;
+score+=m.gain*W.collect+m.gainXO*W.collectXO;
+var afterThreats=threats(m.after);
+afterThreats.forEach(function(th){score-=W.threatBase+th.potential*W.threat;});
+var blocked=false;
 beforeThreats.forEach(function(th){
 var still=afterThreats.some(function(a){return a.line===th.line&&a.sym===th.sym;});
-if(!still&&!res.tiles.length)score+=3+th.potential*1.6;});
-if(m.tile==="A"&&!res.tiles.length)score-=7;
-if(m.tile==="T"&&!res.tiles.length)score-=1.2;
-if(m.height)score+=m.height*1.8;
-if(m.cell===4)score+=0.8;
+if(!still&&!m.gain){blocked=true;score+=W.blockBase+th.potential*W.block;}
+if(m.cell===th.third&&m.tile==="T")score+=W.xoBlock;});
+if(m.tile==="A"&&!m.gain&&!blocked)score-=W.arrow;
+if(m.tile==="T"&&!m.gain&&!blocked)score-=W.xoWaste;
+if(m.height)score+=m.height*W.height;
+if(m.cell===4)score+=W.center;
 m.score=score;});
+if(diff==="expert"){
+/* two-ply lookahead: opponent's best collecting reply on the resulting
+   board (any tile type they could still hold), then own best follow-up
+   collection with the rest of this hand. */
+var oppTypes=unseenTypes(seatIdx);
+var n=H.seats.length,next=seatIdx,guard=0;
+do{next=(next+1)%n;guard++;}while(!g.hands[next].length&&guard<=n);
+var oppHasCards=next!==seatIdx&&g.hands[next].length>0;
+var restTypes=[];
+hand.forEach(function(t,i){if(restTypes.indexOf(t)<0)restTypes.push(t);});
+moves.forEach(function(m){
+if(oppHasCards){
+var opp=bestCollectOn(m.after,oppTypes);
+m.score-=opp.gain*13+opp.xo*2;
+var followTypes=restTypes.filter(function(t){
+return t!==m.tile||hand.filter(function(h){return h===t;}).length>1;});
+var follow=bestCollectOn(opp.board,followTypes);
+m.score+=follow.gain*7+follow.xo;}});}
 moves.sort(function(a,b2){return b2.score-a.score;});
 return moves[0];}
 function isBotControlled(i){var s=H.seats[i];return s.bot||!s.connected;}
@@ -521,7 +609,7 @@ function tryOpenHostPeer(name,code,attempt){
 var peer=new Peer(PEER_PREFIX+code.toLowerCase());C.peer=peer;
 peer.on("open",function(){
 C.isHost=true;C.solo=false;C.code=code;C.screen="room";C.busy=false;
-newHost(code,name,{total:4,bots:0,team:false},false);
+newHost(code,name,{total:4,bots:0,team:false,diff:"normal"},false);
 broadcast();});
 peer.on("connection",function(conn){
 conn.on("data",function(d){hostOnData(conn,d);});
@@ -597,7 +685,7 @@ var name=(document.getElementById("nameInput").value||"").trim()||"我";
 C.form.name=name;C.error="";cleanupPeer();
 C.isHost=true;C.solo=true;C.code="單人";C.screen="room";
 newHost("單人",name,{total:C.form.soloTotal,bots:C.form.soloTotal-1,
-team:C.form.soloTeam},true);
+team:C.form.soloTeam,diff:C.form.soloDiff},true);
 H.seats[0].ready=true;
 startGame();}
 function sendIntent(d){
@@ -612,6 +700,8 @@ function uiSoloTotal(n){C.form.soloTotal=n;
 if(C.form.soloTeam&&n!==4)C.form.soloTeam=false;render();}
 function uiSoloTeam(on){C.form.soloTeam=on;
 if(on)C.form.soloTotal=4;render();}
+function uiSoloDiff(d){C.form.soloDiff=validDiff(d);render();}
+function uiSettingsDiff(d){uiSettings("diff",validDiff(d));}
 function uiSettings(key,val){if(!C.isHost)return;var p={};p[key]=val;hostSettings(p);}
 function uiSettingsTotal(n){uiSettings("total",n);}
 function uiSettingsTeam(on){uiSettings("team",on);}
@@ -651,6 +741,7 @@ return '<details class="rules card"><summary>遊戲規則</summary><ul>'+
 '<li><b>箭頭牌</b>：打出時不放在格盤上，改為滑動一整橫排或直排往任意方向移動一格（該排所有牌堆一起移動），前提是移動後仍在 3×3 範圍內且不與其他牌重疊；沿排方向滑動時，中間的空格會被補上、牌堆靠攏。箭頭牌用完移除遊戲（不計分）。滑動後形成連線照常收集。沒有合法滑動時箭頭牌不能打出。</li>'+
 '<li><b>組隊模式（4 人）</b>：房主在準備室開啟，2 隊每隊 2 人、隊友對面坐，輪流出牌，收集牌合併計算。</li>'+
 '<li><b>結束</b>：所有玩家手牌出完遊戲結束，收集牌數最多者勝；平手比 XO 牌數，再平手並列。場上剩餘牌不計分。若某回合完全無處可放（網頁版），可棄掉一張手牌。</li>'+
+'<li><b>機器人難度</b>：簡單／中等／困難／專家四檔，預設中等，全房共用同一難度。快速單人在首頁選，開房間由房主在準備室選（改了會重置全員準備）。簡單多隨機放牌、常錯過連線；中等會找連線並留意威脅；困難積極收疊、善用 XO 阻擋與箭頭滑動；專家會前瞻搜尋最佳放置、疊高與滑動，同時阻擋對手連線並最大化收疊。斷線託管的機器人也用同一難度。</li>'+
 '<li><b>連線</b>：房主建立房間，把房間碼給朋友加入，不用帳號；對局期間房主頁面要保持開啟。有人斷線會由機器人託管，用同名重新加入可接回座位。</li>'+
 '</ul></details>';}
 function segHTML(items,cur,fn){
@@ -675,6 +766,8 @@ tileHTML("T","deco")+tileHTML("A","deco")+"</div></div>"+
 '<label class="fld">快速單人：總人數</label>'+segHTML(totalItems,f.soloTotal,"uiSoloTotal")+
 '<label class="fld">組隊</label>'+segHTML(teamItems,f.soloTeam,"uiSoloTeam")+
 (f.soloTeam?'<p class="note">組隊模式：你與對面的機器人同隊，收集牌合併計算。</p>':"")+
+'<label class="fld">機器人難度</label>'+diffSegHTML(f.soloDiff,"uiSoloDiff")+
+'<p class="note">'+DIFF_LABEL[validDiff(f.soloDiff)]+"："+DIFF_DESC[validDiff(f.soloDiff)]+"</p>"+
 '<button class="btn teal home-btn" '+(C.busy?"disabled":"")+' onclick="startSolo()">快速單人開始（機器人補位）</button></div>'+
 '<div class="card"><h2>加入房間</h2>'+
 '<p class="muted small" style="margin:0;line-height:1.65">輸入房主給你的房間碼即可加入，不用帳號。斷線重連請用原來的名字與房間碼。</p>'+
@@ -688,7 +781,8 @@ function seatBadges(v,i){
 var s=v.seats[i],b="";
 if(i===v.myIdx)b+='<span class="badge">你</span>';
 if(s.host)b+='<span class="badge">房主</span>';
-if(s.bot)b+='<span class="badge">機器人</span>';
+if(s.bot)b+='<span class="badge">機器人・'+
+DIFF_LABEL[validDiff(v.settings.diff)]+"</span>";
 if(s.team!=null)b+='<span class="badge" style="background:'+TEAM_COLORS[s.team]+
 ';color:#fff;border-color:transparent">'+TEAM_NAMES[s.team]+"</span>";
 if(v.phase==="lobby"&&!s.bot)b+=s.ready?'<span class="badge readyb">已準備</span>':
@@ -732,7 +826,8 @@ controls+='<button class="btn danger" onclick="uiConfirm(\'leave\')">'+
 return '<div class="actionbar"><div class="roomline">'+
 (v.solo?"<span>快速單人測試</span>":
 '<span>房間碼 <span class="roomcode">'+esc(v.code)+"</span></span>")+
-"<span>"+v.settings.total+" 人・"+(v.settings.team?"組隊":"個人戰")+"</span>"+
+"<span>"+v.settings.total+" 人・"+(v.settings.team?"組隊":"個人戰")+
+"・機器人難度："+DIFF_LABEL[validDiff(v.settings.diff)]+"</span>"+
 (v.solo?"":"<span>房主頁面需保持開啟</span>")+"</div>"+
 '<div class="phase">'+phaseTitle(v)+"</div>"+
 '<div class="instr">'+esc(instruction(v))+"</div>"+
@@ -752,9 +847,12 @@ dis:s.team&&n!==4};}),s.total,"uiSettingsTotal")+
 '<span class="muted small">真人座位 '+(s.total-s.bots)+' 個</span></div>'+
 '<label class="fld">組隊</label>'+
 segHTML([{v:false,label:"個人戰"},{v:true,label:"組隊（4 人）"}],s.team,"uiSettingsTeam")+
+'<label class="fld">機器人難度（全房共用）</label>'+diffSegHTML(s.diff,"uiSettingsDiff")+
+'<p class="note">'+DIFF_LABEL[validDiff(s.diff)]+"："+DIFF_DESC[validDiff(s.diff)]+"</p>"+
 '<p class="note">組隊模式固定 4 人，座位 1、3 一隊，2、4 一隊（隊友對面坐）。改設定、有人加入或離開時，全員準備狀態會重置，倒數也會停止。</p>';
 }else{
-html+='<p style="line-height:1.9;margin:0">'+s.total+" 人・機器人 "+s.bots+" 位<br>"+
+html+='<p style="line-height:1.9;margin:0">'+s.total+" 人・機器人 "+s.bots+" 位（難度："+
+DIFF_LABEL[validDiff(s.diff)]+"）<br>"+
 (s.team?"組隊模式（隊友對面坐，收集合併）":"個人戰")+
 '<br><span class="muted">等房主設定完成後按「準備」。</span></p>';}
 html+='</div><div class="card"><h2><span class="step-tag">步驟 2</span>座位與準備（'+
