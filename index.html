@@ -746,8 +746,9 @@ return '<details class="rules card"><summary>遊戲規則</summary><ul>'+
 '</ul></details>';}
 function segHTML(items,cur,fn){
 return '<div class="seg">'+items.map(function(it){
+var arg=typeof it.v==="string"?"'"+it.v.replace(/'/g,"\\'")+"'":JSON.stringify(it.v);
 return '<button type="button" class="'+(it.v===cur?"on":"")+'" '+(it.dis?"disabled":"")+
-' onclick="'+fn+'('+JSON.stringify(it.v)+')">'+it.label+"</button>";}).join("")+"</div>";}
+' onclick="'+fn+'('+arg+')">'+it.label+"</button>";}).join("")+"</div>";}
 function renderHome(){
 var f=C.form;
 var totalItems=[2,3,4].map(function(n){return{v:n,label:n+" 人"};});
