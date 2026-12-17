@@ -242,8 +242,17 @@ padding:10px;border:1.5px solid var(--line);border-radius:14px;margin-top:9px;ba
 border-radius:999px;padding:4px 13px;font-weight:900;font-size:.98rem;width:fit-content;max-width:100%}
 .score-pill .sep{opacity:.45;font-weight:400}
 .score-pill .lbl{font-size:.74rem;color:#ffd54f}
-.prow .pname{font-weight:900;line-height:1.45;overflow-wrap:anywhere}
+.prow .pname{font-weight:900;line-height:1.45}
 .prow .pmeta{color:var(--muted);font-size:.83rem;line-height:1.55}
+/* Player names always read horizontally: the name keeps its own wide
+   line and status badges wrap below it as whole pills instead of
+   squeezing the name into a one-character-wide vertical column. */
+.pname-line{display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;min-width:0}
+.pname-line .badge{margin-left:0;white-space:nowrap}
+.prow .pname,.player .nm{writing-mode:horizontal-tb;word-break:keep-all;
+overflow-wrap:anywhere;min-width:0}
+.pmain{min-width:0}.pmain .pmeta{display:block;margin-top:2px}
+.player .meta{display:block;margin-top:2px}
 .msg-bubble{background:var(--panel);color:var(--ink);border:1.5px solid var(--line);
 border-radius:999px;box-shadow:var(--shadow);padding:11px 20px;font-weight:900;
 text-align:center;line-height:1.55;margin:0 auto 12px;max-width:640px}
@@ -276,6 +285,10 @@ background:var(--panel);border:1.5px solid var(--line)}
 @media(max-width:900px){
 .table-grid{grid-template-columns:minmax(0,1fr);
 grid-template-areas:"center" "hand" "actions" "players"}
+.area-players{width:100%;min-width:0}
+.prow{grid-template-columns:42px minmax(0,1fr);column-gap:10px}
+.prow .avatar{width:42px;height:42px}
+.prow .pname{font-size:1.02rem}
 .statusbar{flex-direction:column;gap:10px;padding:12px 14px}
 .status-phase{min-width:0;padding:8px 12px}
 .hand-tray .tile.hand{width:72px;height:72px;font-size:1.95rem}
@@ -1310,8 +1323,9 @@ v.seats.length+" / "+s.total+"）</h2>";
 v.seats.forEach(function(seat,i){
 html+='<div class="player'+(i===v.myIdx?" me":"")+'">'+
 '<span class="avatar" style="background:'+AVATAR_COLORS[i%4]+'">'+esc(seat.name.slice(0,1))+"</span>"+
-'<span class="grow"><span class="nm">'+esc(seat.name)+"</span>"+seatBadges(v,i)+
-'<br><span class="meta">'+connHTML(seat)+"</span></span></div>";});
+'<span class="grow"><span class="pname-line"><span class="nm">'+esc(seat.name)+
+"</span>"+seatBadges(v,i)+'</span><span class="meta">'+connHTML(seat)+
+"</span></span></div>";});
 for(var i=v.seats.length;i<s.total;i++)
 html+='<div class="player"><span class="avatar" style="background:var(--line);color:var(--muted)">？</span>'+
 '<span class="muted" style="font-weight:700">空座位，等朋友加入…</span></div>';
@@ -1340,7 +1354,8 @@ total+=v.scores[i].total;xo+=v.scores[i].xo;}});
 html+='<div class="prow"><span class="avatar" style="background:'+TEAM_COLORS[t]+'">'+
 TEAM_NAMES[t].slice(0,1)+'</span><span class="score-pill"><span class="lbl">收集</span>'+
 total+'<span class="sep">|</span><span class="lbl">XO</span>'+xo+"</span>"+
-'<span class="pname">'+TEAM_NAMES[t]+' 合計</span></div>';});}
+'<span class="pname-line"><span class="pname">'+TEAM_NAMES[t]+
+' 合計</span></span></div>';});}
 v.seats.forEach(function(seat,i){
 var sc=v.scores[i];
 html+='<div class="prow'+(i===v.myIdx?" me":"")+
@@ -1349,8 +1364,9 @@ html+='<div class="prow'+(i===v.myIdx?" me":"")+
 esc(seat.name.slice(0,1))+"</span>"+
 '<span class="score-pill"><span class="lbl">收集</span>'+sc.total+
 '<span class="sep">|</span><span class="lbl">XO</span>'+sc.xo+"</span>"+
-'<span><span class="pname">'+esc(seat.name)+"</span>"+seatBadges(v,i)+
-'<br><span class="pmeta"><span class="mini-backs">'+
+'<span class="pmain"><span class="pname-line"><span class="pname">'+
+esc(seat.name)+"</span>"+seatBadges(v,i)+'</span><span class="pmeta">'+
+'<span class="mini-backs">'+
 Array(Math.min(v.handCounts[i],8)+1).join("<i></i>")+"</span>手牌 "+v.handCounts[i]+
 " 張・"+connHTML(seat)+"</span></span></div>";});
 return html;}
